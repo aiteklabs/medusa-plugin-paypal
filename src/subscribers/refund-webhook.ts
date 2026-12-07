@@ -23,7 +23,8 @@ type PaymentRow = {
   provider_id: string
   currency_code: string
   data?: { capture_id?: unknown; refund_ids?: unknown } | null
-  refunds?: ({ id: string; amount: number; status?: string; created_at?: string | Date | null; updated_at?: string | Date | null } | null)[] | null
+  amount: number
+  refunds?: ({ id: string; amount: number; status?: string; idempotency_key?: string | null; created_at?: string | Date | null; updated_at?: string | Date | null } | null)[] | null
 }
 
 /** As long as Medusa itself treats a pending refund as live (PENDING_REFUND_RECOVERY_MS in its payment module). */
@@ -79,7 +80,7 @@ export default async function paypalRefundWebhookHandler({ event: { data }, cont
     if (!sessionId) return undefined
     const { data: rows } = await query.graph({
       entity: "payment",
-      fields: ["id", "provider_id", "currency_code", "data", "refunds.id", "refunds.amount", "refunds.status", "refunds.created_at", "refunds.updated_at"],
+      fields: ["id", "provider_id", "currency_code", "amount", "data", "refunds.id", "refunds.amount", "refunds.status", "refunds.idempotency_key", "refunds.created_at", "refunds.updated_at"],
       filters: { payment_session_id: sessionId },
     })
     return (rows as PaymentRow[]).find((p) => p.provider_id === PAYPAL_PROVIDER_ID && p.data?.capture_id === captureId)
@@ -95,8 +96,19 @@ export default async function paypalRefundWebhookHandler({ event: { data }, cont
     return
   }
 
+  const key = `${EXTERNAL_REFUND_KEY}${refund.id}`
   const known = Array.isArray(payment.data?.refund_ids) ? payment.data.refund_ids : []
-  if (known.includes(refund.id)) return
+  // The id reaches the payment before the order gets its refund line. An earlier try that
+  // stopped in between left a recorded refund with no line on the order: that one is run
+  // again, Medusa finds the refund by its key and writes only what is missing.
+  const recorded = (payment.refunds ?? []).find((r) => r?.idempotency_key === key && r.status === "succeeded")
+  let unfinished = false
+  if (known.includes(refund.id)) {
+    if (!recorded) return
+    const { data: lines } = await query.graph({ entity: "order_transaction", fields: ["id"], filters: { reference: "refund", reference_id: recorded.id } })
+    if (lines.length) return
+    unfinished = true
+  }
   if ((refund.amount?.currency_code ?? "").toLowerCase() !== payment.currency_code.toLowerCase()) {
     logger.warn(`paypal: refund ${refund.id} is in ${refund.amount?.currency_code}, payment ${payment.id} in ${payment.currency_code}, not recorded`)
     return
@@ -112,8 +124,10 @@ export default async function paypalRefundWebhookHandler({ event: { data }, cont
   await refundPaymentWorkflow(container).run({
     input: {
       payment_id: payment.id,
-      amount,
-      idempotency_key: `${EXTERNAL_REFUND_KEY}${refund.id}`,
+      // Medusa checks an amount against what is left to refund, and on a second run the refund
+      // is already counted: a full refund is run again without its amount, which means the same.
+      amount: unfinished && amount === Number(payment.amount) ? undefined : amount,
+      idempotency_key: key,
       note: `Refunded in PayPal (refund ${refund.id}), recorded from the PayPal webhook`,
     },
   })

@@ -1,6 +1,6 @@
 {
   "name": "@aiteklabs/medusa-plugin-paypal",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "PayPal payment provider for Medusa v2 built on the official PayPal server SDK: PayPal buttons and card fields through PayPal orders, authorize or capture, refunds, verified webhooks. No third party in the middle.",
   "author": "Aitek Labs",
   "license": "MIT",

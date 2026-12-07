@@ -20,7 +20,10 @@ const esc = (s: unknown) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&
 /**
  * PayPal's second webhook (CUSTOMER.DISPUTE.CREATED, UPDATED, RESOLVED). The
  * dispute lands on the order's metadata and in the shop's inbox with what the
- * owner needs to answer in time: order number, reason, amount, deadline.
+ * owner needs to answer in time: order number, reason, amount, deadline. When
+ * a step fails the answer is 503 and PayPal delivers the event again; what
+ * already worked is not done twice (the hold is asked for once per dispute,
+ * the email carries a key per event and inbox).
  */
 export async function POST(req: MedusaRequest, res: MedusaResponse) {
   const logger = req.scope.resolve(ContainerRegistrationKeys.LOGGER)
@@ -29,7 +32,7 @@ export async function POST(req: MedusaRequest, res: MedusaResponse) {
     logger.warn("paypal: dispute webhook received but dispute_webhook_id is not configured")
     return res.status(200).json({ received: false })
   }
-  const event = (req.body ?? {}) as { event_type?: string; resource?: Dispute }
+  const event = (req.body ?? {}) as { id?: string; event_type?: string; resource?: Dispute }
   let verified = false
   try {
     verified = await verifyWebhookSignature(options, options.dispute_webhook_id, req.headers as Record<string, unknown>, event)
@@ -47,11 +50,13 @@ export async function POST(req: MedusaRequest, res: MedusaResponse) {
   const dispute = event.resource ?? {}
   const tx = dispute.disputed_transactions?.[0]
   let order: OrderRow | null = null
+  let failed = false
   try {
     if (tx?.custom) order = await orderOfSession(req.scope, tx.custom)
     // Card chargebacks often come without the custom field, the capture id is always there.
     if (!order && tx?.seller_transaction_id) order = await orderOfCapture(req.scope, tx.seller_transaction_id)
   } catch (e) {
+    failed = true
     logger.warn(`paypal: dispute ${dispute.dispute_id}: order lookup failed: ${(e as Error).message}`)
   }
   const summary = {
@@ -74,19 +79,19 @@ export async function POST(req: MedusaRequest, res: MedusaResponse) {
     type === "CUSTOMER.DISPUTE.CREATED" && !!summary.id && stored?.id === summary.id && (stored.event === "CUSTOMER.DISPUTE.RESOLVED" || stored.status === "RESOLVED")
 
   if (order && !replayed) {
+    // The hold first, the metadata after: a CREATED event stored on the order means its hold
+    // was asked for, so the same event delivered again does not hold a card the owner released.
+    const held = !!summary.id && stored?.id === summary.id && stored.event === "CUSTOMER.DISPUTE.CREATED"
     try {
+      if (type === "CUSTOMER.DISPUTE.CREATED" && !held) {
+        const bus: IEventBusModuleService = req.scope.resolve(Modules.EVENT_BUS)
+        await bus.emit({ name: PAYPAL_ORDER_FLAGGED, data: { order_id: order.id, reason: `PayPal dispute ${summary.id} (${summary.reason || type}): do not ship before the owner has answered it` } })
+      }
       const orders: IOrderModuleService = req.scope.resolve(Modules.ORDER)
       await orders.updateOrders([{ id: order.id, metadata: { ...(order.metadata ?? {}), paypal_dispute: summary } }])
     } catch (e) {
-      logger.warn(`paypal: dispute ${summary.id}: could not write order metadata: ${(e as Error).message}`)
-    }
-    if (type === "CUSTOMER.DISPUTE.CREATED") {
-      try {
-        const bus: IEventBusModuleService = req.scope.resolve(Modules.EVENT_BUS)
-        await bus.emit({ name: PAYPAL_ORDER_FLAGGED, data: { order_id: order.id, reason: `PayPal dispute ${summary.id} (${summary.reason || type}): do not ship before the owner has answered it` } })
-      } catch (e) {
-        logger.warn(`paypal: dispute ${summary.id}: event not emitted: ${(e as Error).message}`)
-      }
+      failed = true
+      logger.error(`paypal: dispute ${summary.id}: order #${order.display_id} not held or not updated: ${(e as Error).message}`)
     }
   }
 
@@ -105,6 +110,7 @@ export async function POST(req: MedusaRequest, res: MedusaResponse) {
       ["Terms shown", String(order?.metadata?.terms_url ?? "")],
       ["Customer note", String(order?.metadata?.customer_note ?? "")],
       ["Seller protection", String(order?.metadata?.paypal_seller_protection ?? "")],
+      ["Tracking not on PayPal, add it by hand", String(order?.metadata?.paypal_tracking_missing ?? "")],
     ]
     const html = `<p>PayPal ${esc(type.replace("CUSTOMER.DISPUTE.", "dispute ").toLowerCase())} on ${esc(orderLabel)}.</p><table>${rows
       .filter(([, v]) => v)
@@ -119,11 +125,15 @@ export async function POST(req: MedusaRequest, res: MedusaResponse) {
           template: "paypal-dispute",
           content: { subject: `PayPal dispute on ${orderLabel}: ${summary.reason || type}`, html },
           data: { dispute_id: summary.id, order_id: order?.id ?? null },
+          // An inbox that got this event's alert does not get it again when PayPal delivers the event a second time.
+          idempotency_key: `paypal-dispute:${event.id ?? `${summary.id}:${type}:${summary.status}`}:${address}`,
         }))
       )
     } catch (e) {
+      failed = true
       logger.error(`paypal: dispute ${summary.id}: alert email failed: ${(e as Error).message}`)
     }
   }
+  if (failed) return res.status(503).json({ message: "not fully handled, deliver again" })
   return res.status(200).json({ received: true })
 }

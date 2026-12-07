@@ -108,13 +108,23 @@ export const orderOfCapture = async (container: MedusaContainer, captureId: stri
 /**
  * PayPal records the address the order was started with
  * (SET_PROVIDED_ADDRESS), so any difference means the basket address changed
- * after the payment started. Punctuation and case are ignored, and the two
- * street lines are read as one: PayPal hands back "14" + "Example Rd" as the
- * single line "14 EXAMPLE RD".
+ * after the payment started. Punctuation, case and accents are ignored, and
+ * the two street lines are read as one: PayPal hands back "14" + "Example Rd"
+ * as the single line "14 EXAMPLE RD". Letters of every alphabet count: a
+ * street written in Greek or Japanese is compared by its name, not only by
+ * its numbers.
  */
 export const sameAddress = (paypal: PaypalSession["paypal_shipping"], order: OrderRow["shipping_address"]): boolean | null => {
   if (!paypal?.country_code || !order?.country_code) return null
-  const norm = (...parts: (string | null | undefined)[]) => parts.map((v) => v ?? "").join("").toLowerCase().replace(/[^a-z0-9]/g, "")
+  const norm = (...parts: (string | null | undefined)[]) =>
+    parts
+      .map((v) => v ?? "")
+      .join("")
+      // NFKD splits an accented letter into the letter and its accent, which the last step drops.
+      .normalize("NFKD")
+      .toLowerCase()
+      .replace(/ß/g, "ss")
+      .replace(/[^\p{L}\p{N}]/gu, "")
   if (norm(paypal.country_code) !== norm(order.country_code)) return false
   if (norm(paypal.postal_code) !== norm(order.postal_code)) return false
   // Street, flat or unit number: PayPal only covers the address it recorded, down to the last character of both lines.

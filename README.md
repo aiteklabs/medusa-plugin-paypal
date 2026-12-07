@@ -9,7 +9,7 @@ there is no partner server in the middle.
 ## Install
 
 ```
-npm install https://github.com/aiteklabs/medusa-plugin-paypal/releases/download/v0.1.0/aiteklabs-medusa-plugin-paypal-0.1.0.tgz
+npm install https://github.com/aiteklabs/medusa-plugin-paypal/releases/download/v0.1.1/aiteklabs-medusa-plugin-paypal-0.1.1.tgz
 ```
 
 ```ts
@@ -82,6 +82,8 @@ PayPal address, emitting the event `paypal.order.flagged` (`{ order_id, reason }
 On `shipment.created` the tracking numbers of the fulfillment go to PayPal
 (Orders v2 tracking, carrier read from the label's tracking URL, OTHER with the
 host as name otherwise), the proof PayPal uses against "item not received".
+A number PayPal did not take after three tries is written to the order
+metadata (`paypal_tracking_missing`) and shown in the dispute email.
 
 Disputes: add a second webhook on the PayPal app pointing to
 `https://<backend>/hooks/paypal/disputes` with `CUSTOMER.DISPUTE.CREATED`,
@@ -89,7 +91,8 @@ Disputes: add a second webhook on the PayPal app pointing to
 `dispute_webhook_id`. Each event is verified, written to the order metadata
 (`paypal_dispute`), emailed to `dispute_notify_to` (template `paypal-dispute`:
 order number, reason, amount, deadline, terms acceptance, customer note) and,
-when created, emits `paypal.order.flagged`.
+when created, emits `paypal.order.flagged`. If one of these steps fails the
+route answers 503, so PayPal delivers the event again.
 
 ## Storefront
 
@@ -109,7 +112,7 @@ when created, emits `paypal.order.flagged`.
 | authorizePayment | authorize order, or capture when auto_capture |
 | capturePayment | capture the authorization |
 | refundPayment | refund the capture, partial amounts supported |
-| cancelPayment | read the order, void its authorization; refused once a capture exists so the session stays for the webhook |
+| cancelPayment | read the order, void its authorization; refused once a capture exists so the session stays for the webhook, unless the capture was refunded in full |
 | webhook | signature verified through PayPal, maps to authorized, captured, failed, canceled |
 | refund made in PayPal | `PAYMENT.CAPTURE.REFUNDED` records the refund on the Medusa payment through the refund workflow; the provider reads the PayPal refund back and sends nothing |
 

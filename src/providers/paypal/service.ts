@@ -551,10 +551,16 @@ class PayPalPaymentProviderService extends AbstractPaymentProvider<PayPalOptions
     try {
       order = (await this.orders_.getOrder({ id: data.order_id })).result
     } catch (e) {
+      // PayPal does not know the order any more and nothing was captured on it: nothing to
+      // cancel. A refusal here would keep the session, and the basket could never start
+      // another payment.
+      if ((e as { statusCode?: number }).statusCode === 404 && !data.capture_id) return { data: { ...data } }
       this.fail("read order", e)
     }
     const capture = firstCapture(order)
-    if (capture?.id && capture.status !== "DECLINED" && capture.status !== "FAILED") {
+    // REFUNDED is a capture given back in full (Medusa refunds a capture whose cart completion
+    // failed): PayPal holds nothing any more, so the session can go and the buyer can pay again.
+    if (capture?.id && capture.status !== "DECLINED" && capture.status !== "FAILED" && capture.status !== "REFUNDED") {
       // Money taken: refusing keeps the Medusa session, so the webhook can still
       // complete the cart instead of leaving a charge with no order behind it.
       throw new MedusaError(MedusaError.Types.NOT_ALLOWED, `paypal: order ${data.order_id} is captured (${capture.id}), it cannot be cancelled`)
