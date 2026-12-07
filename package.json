@@ -1,0 +1,57 @@
+{
+  "name": "@aiteklabs/medusa-plugin-paypal",
+  "version": "0.1.0",
+  "description": "PayPal payment provider for Medusa v2 built on the official PayPal server SDK: PayPal buttons and card fields through PayPal orders, authorize or capture, refunds, verified webhooks. No third party in the middle.",
+  "author": "Aitek Labs",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/aiteklabs/medusa-plugin-paypal"
+  },
+  "files": [
+    ".medusa/server",
+    "README.md"
+  ],
+  "exports": {
+    "./package.json": "./package.json",
+    "./providers/*": "./.medusa/server/src/providers/*/index.js",
+    "./*": "./.medusa/server/src/*.js"
+  },
+  "keywords": [
+    "medusa",
+    "medusa-plugin",
+    "medusa-v2",
+    "medusa-plugin-payment",
+    "medusa-plugin-integration",
+    "payment",
+    "paypal"
+  ],
+  "scripts": {
+    "build": "medusa plugin:build",
+    "dev": "medusa plugin:develop",
+    "prepublishOnly": "medusa plugin:build"
+  },
+  "devDependencies": {
+    "@medusajs/admin-sdk": "2.23.2",
+    "@medusajs/cli": "2.23.2",
+    "@medusajs/framework": "2.23.2",
+    "@medusajs/medusa": "2.23.2",
+    "@medusajs/test-utils": "2.23.2",
+    "@swc/core": "^1.16.30",
+    "@types/node": "^22.20.7",
+    "typescript": "^5.9.3"
+  },
+  "peerDependencies": {
+    "@medusajs/admin-sdk": "^2.22.2",
+    "@medusajs/cli": "^2.22.2",
+    "@medusajs/framework": "^2.22.2",
+    "@medusajs/medusa": "^2.22.2",
+    "@medusajs/test-utils": "^2.22.2"
+  },
+  "engines": {
+    "node": ">=22.12"
+  },
+  "dependencies": {
+    "@paypal/paypal-server-sdk": "^2.5.0"
+  }
+}
