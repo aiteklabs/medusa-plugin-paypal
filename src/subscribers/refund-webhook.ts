@@ -1,6 +1,7 @@
 import type { SubscriberArgs, SubscriberConfig } from "@medusajs/framework"
 import { ContainerRegistrationKeys, PaymentWebhookEvents } from "@medusajs/framework/utils"
 import { refundPaymentWorkflow } from "@medusajs/medusa/core-flows"
+import { recordRefundOnCancelledOrder } from "../lib/cancelled-order-refund"
 import { createPaypalClient, verifyWebhookSignature } from "../lib/client"
 import { EXTERNAL_REFUND_KEY, captureOfRefund } from "../lib/external-refund"
 import { PAYPAL_PROVIDER_ID, paypalOptions } from "../lib/options"
@@ -25,6 +26,7 @@ type PaymentRow = {
   data?: { capture_id?: unknown; refund_ids?: unknown } | null
   amount: number
   refunds?: ({ id: string; amount: number; status?: string; idempotency_key?: string | null; created_at?: string | Date | null; updated_at?: string | Date | null } | null)[] | null
+  payment_collection?: { order?: { id: string; status: string } | null } | null
 }
 
 /** As long as Medusa itself treats a pending refund as live (PENDING_REFUND_RECOVERY_MS in its payment module). */
@@ -80,7 +82,7 @@ export default async function paypalRefundWebhookHandler({ event: { data }, cont
     if (!sessionId) return undefined
     const { data: rows } = await query.graph({
       entity: "payment",
-      fields: ["id", "provider_id", "currency_code", "amount", "data", "refunds.id", "refunds.amount", "refunds.status", "refunds.idempotency_key", "refunds.created_at", "refunds.updated_at"],
+      fields: ["id", "provider_id", "currency_code", "amount", "data", "refunds.id", "refunds.amount", "refunds.status", "refunds.idempotency_key", "refunds.created_at", "refunds.updated_at", "payment_collection.order.id", "payment_collection.order.status"],
       filters: { payment_session_id: sessionId },
     })
     return (rows as PaymentRow[]).find((p) => p.provider_id === PAYPAL_PROVIDER_ID && p.data?.capture_id === captureId)
@@ -121,16 +123,23 @@ export default async function paypalRefundWebhookHandler({ event: { data }, cont
     return
   }
 
-  await refundPaymentWorkflow(container).run({
-    input: {
-      payment_id: payment.id,
-      // Medusa checks an amount against what is left to refund, and on a second run the refund
-      // is already counted: a full refund is run again without its amount, which means the same.
-      amount: unfinished && amount === Number(payment.amount) ? undefined : amount,
-      idempotency_key: key,
-      note: `Refunded in PayPal (refund ${refund.id}), recorded from the PayPal webhook`,
-    },
-  })
+  const note = `Refunded in PayPal (refund ${refund.id}), recorded from the PayPal webhook`
+  const order = payment.payment_collection?.order
+  if (order?.status === "canceled") {
+    // Medusa's refund workflow refuses a cancelled order: see lib/cancelled-order-refund.ts.
+    await recordRefundOnCancelledOrder(container, { order_id: order.id, payment_id: payment.id, amount, currency_code: payment.currency_code, idempotency_key: key, note })
+  } else {
+    await refundPaymentWorkflow(container).run({
+      input: {
+        payment_id: payment.id,
+        // Medusa checks an amount against what is left to refund, and on a second run the refund
+        // is already counted: a full refund is run again without its amount, which means the same.
+        amount: unfinished && amount === Number(payment.amount) ? undefined : amount,
+        idempotency_key: key,
+        note,
+      },
+    })
+  }
   logger.info(`paypal: refund ${refund.id} of ${refund.amount?.value} ${refund.amount?.currency_code} made in PayPal recorded on payment ${payment.id}`)
 }
 

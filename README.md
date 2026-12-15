@@ -9,7 +9,7 @@ there is no partner server in the middle.
 ## Install
 
 ```
-npm install https://github.com/aiteklabs/medusa-plugin-paypal/releases/download/v0.1.1/aiteklabs-medusa-plugin-paypal-0.1.1.tgz
+npm install https://github.com/aiteklabs/medusa-plugin-paypal/releases/download/v0.1.2/aiteklabs-medusa-plugin-paypal-0.1.2.tgz
 ```
 
 ```ts
@@ -114,7 +114,7 @@ route answers 503, so PayPal delivers the event again.
 | refundPayment | refund the capture, partial amounts supported |
 | cancelPayment | read the order, void its authorization; refused once a capture exists so the session stays for the webhook, unless the capture was refunded in full |
 | webhook | signature verified through PayPal, maps to authorized, captured, failed, canceled |
-| refund made in PayPal | `PAYMENT.CAPTURE.REFUNDED` records the refund on the Medusa payment through the refund workflow; the provider reads the PayPal refund back and sends nothing |
+| refund made in PayPal | `PAYMENT.CAPTURE.REFUNDED` records the refund on the Medusa payment through the refund workflow; the provider reads the PayPal refund back and sends nothing. Medusa's refund workflow refuses a cancelled order, so for one the subscriber writes the refund, a credit line and the order's refund line through the payment and order modules, then emits `payment.refunded` |
 
 The refund subscriber needs the plugin in the `plugins` list of medusa-config
 (`{ resolve: "@aiteklabs/medusa-plugin-paypal", options: {} }`), not only the
